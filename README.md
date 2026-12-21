@@ -1,4 +1,4 @@
-# Sand Sort
+# Sand Bottles
 
 A sorting puzzle with neon sand. Each level starts with the colours mixed across a rack of glass bottles, and the job is to pour them around until every bottle holds a single colour. When a bottle fills up with six layers of the same colour it gets corked, pops, and empties out so you can use it again. Empty every bottle and the level is done.
 
