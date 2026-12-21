@@ -1,6 +1,6 @@
 // Keeps the game playable offline. Bump VERSION whenever index.html changes
 // so phones pick up the new copy instead of the cached one.
-const VERSION = 'sand-bottles-v1';
+const VERSION = 'sand-bottles-v2';
 const SHELL = [
   './',
   'index.html',

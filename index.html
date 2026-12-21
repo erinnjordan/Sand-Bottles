@@ -128,7 +128,7 @@ document.documentElement.style.setProperty('--noise',grain());
 const CAP=6,KEY='sandsort.neon.level',$=s=>document.querySelector(s),board=$('#board'),grid=$('#grid');
 const ICONS=PAL.map(p=>icon(SH[p[1]]));
 const WORDS=['POP!','YES!','BOOM!','NICE!','WOW!','ZAP!','SWEET!'];
-let level=1,bottles=[],initial=[],hist=[],sel=-1,busy=false,moves=0,els=[],U=22;
+let level=1,bottles=[],initial=[],hist=[],sel=-1,moves=0,els=[],U=22;
 
 const mul=a=>()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
 const shuffle=(a,r)=>{for(let i=a.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
@@ -209,6 +209,7 @@ function unit(c,below,k){
   d.style.setProperty('--c',PAL[c][0]);d.style.setProperty('--ic',ICONS[c]);d.style.setProperty('--k',k);return d;
 }
 function render(){
+  gen++;lock=[];sel=-1;document.querySelectorAll('.stream').forEach(x=>x.remove());
   grid.innerHTML='';
   els=bottles.map((b,i)=>{
     const el=document.createElement('div');el.className='bottle';
@@ -232,71 +233,90 @@ function select(i){sel=i;els[i].classList.add('sel');squash(els[i])}
 function deselect(){if(sel>=0)els[sel].classList.remove('sel');sel=-1}
 function nudge(i){els[i].querySelector('.body').animate([{transform:'rotate(0)'},{transform:'rotate(-8deg)'},{transform:'rotate(7deg)'},{transform:'rotate(-4deg)'},{transform:'rotate(0)'}],{duration:320})}
 
+// The game state changes the moment a pour is accepted. Animations only catch the
+// screen up. Each bottle has its own queue, so a pour waits for earlier animations on
+// the two bottles it uses and never for anything else.
+let gen=0,lock=[],active=0;
+function enqueue(ids,fn){
+  const p=Promise.all(ids.map(i=>lock[i])).then(fn).catch(e=>console.error(e));
+  ids.forEach(i=>lock[i]=p);return p;
+}
+const settled=()=>Promise.all(lock.filter(Boolean));
+
 function tap(i){
-  if(busy)return;
   if(sel<0){bottles[i].length?select(i):nudge(i);return}
   if(sel===i){deselect();return}
-  if(can(bottles,sel,i)){const s=sel;sel=-1;doPour(s,i);return}
+  if(can(bottles,sel,i)){const s=sel;deselect();pourNow(s,i);return}
   nudge(i);deselect();if(bottles[i].length)select(i);
 }
 
-async function doPour(s,t){
-  busy=true;hist.push(snap());
-  const se=els[s],te=els[t],sS=se.querySelector('.sand'),tS=te.querySelector('.sand');
-  const lift=-(new DOMMatrix(getComputedStyle(se).transform).m42||0);
-  const sr=se.getBoundingClientRect(),tr=te.getBoundingClientRect(),w=sr.width;
-  se.classList.remove('sel');
-  const sx=sr.left+w/2,baseTop=sr.top+lift,tx=tr.left+tr.width/2,side=tx>=sx?1:-1;
-  const mx=tx-side*w*.22,my=tr.top-tr.height*.2,ang=side*76;
-  const startT=`translate(0px,${-lift}px) rotate(0deg)`,endT=`translate(${mx-sx}px,${my-baseTop}px) rotate(${ang}deg)`;
-  se.style.zIndex=50;se.style.willChange='transform';
-  const a1=se.animate([{transform:startT},{transform:`translate(${(mx-sx)*.6}px,${(my-baseTop)*.6-24}px) rotate(${ang*.3}deg)`,offset:.55},{transform:endT}],{duration:380,easing:'cubic-bezier(.45,.05,.3,1)',fill:'forwards'});
-  await a1.finished;
-  const color=top(bottles[s]),n=Math.min(run(bottles[s]),CAP-bottles[t].length);
-  const sandTop=tS.getBoundingClientRect().bottom-bottles[t].length*U,stTop=my+w*.46,sw=Math.max(7,w*.2);
-  const st=document.createElement('div');st.className='stream';st.style.setProperty('--c',PAL[color][0]);
-  Object.assign(st.style,{left:(tx-side*w*.08-sw/2)+'px',top:stTop+'px',width:sw+'px',height:Math.max(0,sandTop-stTop)+'px'});
-  document.body.appendChild(st);
-  await st.animate([{transform:'scaleY(0)'},{transform:'scaleY(1)'}],{duration:130,easing:'ease-in',fill:'forwards'}).finished;
-  let last;
-  for(let k=0;k<n;k++){
-    const below=top(bottles[t]);bottles[t].push(bottles[s].pop());
-    const su=[...sS.children].filter(x=>!x.dataset.gone).pop();su.dataset.gone=1;
-    last=su.animate([{transform:'scaleY(1)'},{transform:'scaleY(0)'}],{duration:150,easing:'ease-in',fill:'forwards'});last.finished.then(()=>su.remove());
-    const nu=unit(color,below,bottles[t].length-1);tS.appendChild(nu);nu.animate([{transform:'scaleY(0)'},{transform:'scaleY(1)'}],{duration:150,easing:'ease-out'});
-    await sleep(105);
-  }
-  await last.finished;
-  st.style.transformOrigin='50% 100%';
-  st.animate([{transform:'scaleY(1)'},{transform:'scaleY(0)'}],{duration:110,fill:'forwards'}).finished.then(()=>st.remove());
-  squash(te);
-  const a2=se.animate([{transform:endT},{transform:'translate(0px,0px) rotate(0deg)'}],{duration:300,easing:'cubic-bezier(.4,0,.3,1)',fill:'forwards'});
-  await a2.finished;a1.cancel();a2.cancel();se.style.zIndex='';se.style.willChange='';squash(se);
-  moves++;
-  if(done(bottles[t]))await popBottle(t);
-  hud();busy=false;save();
-  if(bottles.every(x=>!x.length))return win();
-  if(!bottles.some((_,i)=>bottles.some((_,j)=>can(bottles,i,j))))toast('No moves left. Undo or restart.');
+function pourNow(s,t){
+  hist.push(snap());
+  const tPre=bottles[t].slice(),color=top(bottles[s]),n=pour(bottles,s,t),popped=bottles[t].length===0;
+  moves++;hud();save();
+  const g=gen,se=els[s],te=els[t];
+  enqueue([s,t],()=>animPour(g,s,t,se,te,color,n,tPre,popped));
+  if(bottles.every(x=>!x.length)){settled().then(()=>{if(g===gen)win()});return}
+  if(!bottles.some((_,i)=>bottles.some((_,j)=>can(bottles,i,j))))settled().then(()=>{if(g===gen)toast('No moves left. Undo or restart.')});
 }
-async function popBottle(i){
-  const el=els[i],c=PAL[bottles[i][0]][0],body=el.querySelector('.body');
+
+async function animPour(g,s,t,se,te,color,n,tPre,popped){
+  if(g!==gen)return;
+  active++;
+  try{
+    const sS=se.querySelector('.sand'),tS=te.querySelector('.sand');
+    const lift=-(new DOMMatrix(getComputedStyle(se).transform).m42||0);
+    const sr=se.getBoundingClientRect(),tr=te.getBoundingClientRect(),w=sr.width;
+    const sx=sr.left+w/2,baseTop=sr.top+lift,tx=tr.left+tr.width/2,side=tx>=sx?1:-1;
+    const mx=tx-side*w*.22,my=tr.top-tr.height*.2,ang=side*76;
+    const startT=`translate(0px,${-lift}px) rotate(0deg)`,endT=`translate(${mx-sx}px,${my-baseTop}px) rotate(${ang}deg)`;
+    se.style.zIndex=50;se.style.willChange='transform';
+    const a1=se.animate([{transform:startT},{transform:`translate(${(mx-sx)*.6}px,${(my-baseTop)*.6-24}px) rotate(${ang*.3}deg)`,offset:.55},{transform:endT}],{duration:340,easing:'cubic-bezier(.45,.05,.3,1)',fill:'forwards'});
+    await a1.finished;
+    if(g!==gen)return;
+    const sandTop=tS.getBoundingClientRect().bottom-tPre.length*U,stTop=my+w*.46,sw=Math.max(7,w*.2);
+    const st=document.createElement('div');st.className='stream';st.style.setProperty('--c',PAL[color][0]);
+    Object.assign(st.style,{left:(tx-side*w*.08-sw/2)+'px',top:stTop+'px',width:sw+'px',height:Math.max(0,sandTop-stTop)+'px'});
+    document.body.appendChild(st);
+    await st.animate([{transform:'scaleY(0)'},{transform:'scaleY(1)'}],{duration:110,easing:'ease-in',fill:'forwards'}).finished;
+    let last;
+    for(let k=0;k<n;k++){
+      if(g!==gen){st.remove();return}
+      const su=[...sS.children].filter(x=>!x.dataset.gone).pop();
+      if(su){su.dataset.gone=1;last=su.animate([{transform:'scaleY(1)'},{transform:'scaleY(0)'}],{duration:140,easing:'ease-in',fill:'forwards'});last.finished.then(()=>su.remove())}
+      const nu=unit(color,k?color:top(tPre),tPre.length+k);tS.appendChild(nu);nu.animate([{transform:'scaleY(0)'},{transform:'scaleY(1)'}],{duration:140,easing:'ease-out'});
+      await sleep(90);
+    }
+    if(last)await last.finished;
+    st.style.transformOrigin='50% 100%';
+    st.animate([{transform:'scaleY(1)'},{transform:'scaleY(0)'}],{duration:100,fill:'forwards'}).finished.then(()=>st.remove());
+    squash(te);
+    const a2=se.animate([{transform:endT},{transform:'translate(0px,0px) rotate(0deg)'}],{duration:280,easing:'cubic-bezier(.4,0,.3,1)',fill:'forwards'});
+    const back=a2.finished.then(()=>{a1.cancel();a2.cancel();se.style.zIndex='';se.style.willChange='';if(g===gen&&sel===s)se.classList.add('sel');squash(se)});
+    if(popped)await popBottle(te,color);
+    await back;
+  }finally{active--}
+}
+async function popBottle(el,color){
+  if(!el.isConnected)return;
+  const c=PAL[color][0],body=el.querySelector('.body');
   const cork=document.createElement('div');cork.className='cork';body.appendChild(cork);
   cork.animate([{transform:'translateY(-60px) rotate(-30deg)',opacity:0},{transform:'translateY(0) rotate(0)',opacity:1}],{duration:280,easing:'cubic-bezier(.3,1.7,.5,1)'});
   const face=document.createElement('div');face.className='face';face.innerHTML='<i></i>';el.querySelector('.glass').appendChild(face);
   face.animate([{transform:'translate(-50%,-50%) scale(0)'},{transform:'translate(-50%,-50%) scale(1)'}],{duration:260,delay:120,easing:'cubic-bezier(.3,1.8,.5,1)',fill:'backwards'});
   el.querySelector('.glass').style.boxShadow=`0 0 0 3px #fff,0 0 26px 8px ${c}`;
   try{navigator.vibrate&&navigator.vibrate(20)}catch(e){}
-  await sleep(480);
+  await sleep(420);
+  if(!el.isConnected)return;
   const units=[...el.querySelector('.sand').children],n=units.length;
-  units.forEach((u,k)=>u.animate([{transform:'scale(1)',opacity:1},{transform:'scale(1.12,1.1)',opacity:1,offset:.35},{transform:'scale(.2,.05)',opacity:0}],{duration:260,delay:(n-1-k)*55,easing:'ease-in',fill:'forwards'}));
+  units.forEach((u,k)=>u.animate([{transform:'scale(1)',opacity:1},{transform:'scale(1.12,1.1)',opacity:1,offset:.35},{transform:'scale(.2,.05)',opacity:0}],{duration:240,delay:(n-1-k)*45,easing:'ease-in',fill:'forwards'}));
   body.animate([{transform:'scale(1)'},{transform:'scale(1.14,.88)'},{transform:'scale(.94,1.08)'},{transform:'scale(1)'}],{duration:480,easing:'ease-out'});
   burst(el,c);word(el,c);
   cork.animate([{transform:'translateY(0) rotate(0)',opacity:1},{transform:`translateY(-70px) rotate(${rnd(-200,200)}deg)`,opacity:0}],{duration:520,delay:120,easing:'cubic-bezier(.2,.8,.4,1)',fill:'forwards'});
   face.animate([{transform:'translate(-50%,-50%) scale(1)'},{transform:'translate(-50%,-50%) scale(1.3)',offset:.3},{transform:'translate(-50%,-50%) scale(0)'}],{duration:380,delay:200,fill:'forwards'});
-  await sleep((n-1)*55+640);
+  await sleep((n-1)*45+560);
   units.forEach(u=>u.remove());cork.remove();face.remove();
   el.querySelector('.glass').style.boxShadow='';
-  bottles[i]=[];
 }
 function burst(el,c){
   const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height*.5,cols=[c,c,'#fff','#ffe81a','#1affe1','#ff2bd6'];
@@ -328,10 +348,10 @@ function startLevel(L){
   render();fit();
 }
 
-$('#undo').onclick=()=>{if(busy)return;if(!hist.length){toast('Nothing to undo');return}const h=hist.pop();bottles=h.b;moves=h.m;sel=-1;render();save()};
-$('#restart').onclick=()=>{if(busy)return;bottles=clone(initial);hist=[];moves=0;sel=-1;render();save()};
+$('#undo').onclick=()=>{if(!hist.length){toast('Nothing to undo');return}const h=hist.pop();bottles=h.b;moves=h.m;sel=-1;render();save()};
+$('#restart').onclick=()=>{bottles=clone(initial);hist=[];moves=0;sel=-1;render();save()};
 $('#hint').onclick=()=>{
-  if(busy)return;deselect();
+  deselect();
   const s=solve(bottles,60000,900);
   if(!s.path){toast(s.fail==='none'?'No way out from here. Try Undo.':'Too tangled for a hint. Try a move first.');return}
   if(!s.path.length)return;
@@ -339,7 +359,7 @@ $('#hint').onclick=()=>{
   [i,j].forEach((b,k)=>setTimeout(()=>{const e=els[b];e.classList.remove('hint');void e.offsetWidth;e.classList.add('hint');squash(e);setTimeout(()=>e.classList.remove('hint'),1900)},k*380));
 };
 $('#next').onclick=()=>{$('#win').hidden=true;setTimeout(()=>startLevel(level+1),30)};
-addEventListener('resize',()=>{if(!busy)fit()});
+addEventListener('resize',()=>{if(!active)fit()});
 
 const GAME='sandsort.neon.game';
 const state=()=>({v:3,level,bottles,initial,moves,hist:hist.slice(-40)});
